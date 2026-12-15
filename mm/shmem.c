@@ -3183,8 +3183,11 @@ SYSCALL_DEFINE2(memfd_create,
 	if ((flags & MFD_EXEC) && (flags & MFD_NOEXEC_SEAL))
 		return -EINVAL;
 
-	if (flags & MFD_NOEXEC_SEAL)
+	if (flags & MFD_NOEXEC_SEAL) {
+		if (flags & MFD_HUGETLB)
+			return -EINVAL;
 		flags |= MFD_ALLOW_SEALING;
+	}
 
 	len = strnlen_user(uname, MFD_NAME_MAX_LEN + 1);
 	if (len <= 0)
