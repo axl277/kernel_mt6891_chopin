@@ -93,6 +93,7 @@ config ARM64
 	select HAVE_CMPXCHG_DOUBLE
 	select HAVE_CMPXCHG_LOCAL
 	select HAVE_CONTEXT_TRACKING
+	select HAVE_COPY_THREAD_TLS
 	select HAVE_DEBUG_BUGVERBOSE
 	select HAVE_DEBUG_KMEMLEAK
 	select HAVE_DMA_API_DEBUG
@@ -357,9 +358,9 @@ config ARM64_ERRATUM_824069
 
 	  The workaround promotes data cache clean instructions to
 	  data cache clean-and-invalidate.
-	  Please note that this option does not necessarily enable the
-	  workaround, as it depends on the alternative framework, which will
-	  only patch the kernel if an affected CPU is detected.
+	  Please note that this does not necessarily enable the workaround,
+	  as it depends on the alternative framework, which will only patch
+	  the kernel if an affected CPU is detected.
 
 	  If unsure, say Y.
 
