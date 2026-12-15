@@ -1,26 +1,3 @@
-/*
- * Resizable virtual memory filesystem for Linux.
- *
- * Copyright (C) 2000 Linus Torvalds.
- *		 2000 Transmeta Corp.
- *		 2000-2001 Christoph Rohland
- *		 2000-2001 SAP AG
- *		 2002 Red Hat Inc.
- * Copyright (C) 2002-2011 Hugh Dickins.
- * Copyright (C) 2011 Google Inc.
- * Copyright (C) 2002-2005 VERITAS Software Corporation.
- * Copyright (C) 2004 Andi Kleen, SuSE Labs
- *
- * Extended attribute support for tmpfs:
- * Copyright (c) 2004, Luke Kenneth Casson Leighton <lkcl@lkcl.net>
- * Copyright (c) 2004 Red Hat, Inc., James Morris <jmorris@redhat.com>
- *
- * tiny-shmem:
- * Copyright (c) 2004, 2008 Matt Mackall <mpm@selenic.com>
- *
- * This file is released under the GPL.
- */
-
 #include <linux/fs.h>
 #include <linux/init.h>
 #include <linux/vfs.h>
@@ -36,16 +13,11 @@
 #include <linux/khugepaged.h>
 #include <linux/hugetlb.h>
 
-#include <asm/tlbflush.h> /* for arch/microblaze update_mmu_cache() */
+#include <asm/tlbflush.h>
 
 static struct vfsmount *shm_mnt;
 
 #ifdef CONFIG_SHMEM
-/*
- * This virtual memory filesystem is heavily based on the ramfs. It
- * extends ramfs by the ability to use swap and honor resource limits
- * which makes it a completely usable filesystem.
- */
 
 #include <linux/xattr.h>
 #include <linux/exportfs.h>
@@ -86,23 +58,16 @@ static struct vfsmount *shm_mnt;
 #define BLOCKS_PER_PAGE  (PAGE_SIZE/512)
 #define VM_ACCT(size)    (PAGE_ALIGN(size) >> PAGE_SHIFT)
 
-/* Pretend that each entry is of this size in directory's i_size */
 #define BOGO_DIRENT_SIZE 20
 
-/* Symlink up to this size is kmalloc'ed instead of using a swappable page */
 #define SHORT_SYMLINK_LEN 128
 
-/*
- * shmem_fallocate communicates with shmem_fault or shmem_writepage via
- * inode->i_private (with i_mutex making sure that it has only one user at
- * a time): we would prefer not to enlarge the shmem inode just for that.
- */
 struct shmem_falloc {
-	wait_queue_head_t *waitq; /* faults into hole wait for punch to end */
-	pgoff_t start;		/* start of range currently being fallocated */
-	pgoff_t next;		/* the next page offset to be fallocated */
-	pgoff_t nr_falloced;	/* how many new pages have been fallocated */
-	pgoff_t nr_unswapped;	/* how often writepage refused to swap out */
+	wait_queue_head_t *waitq;
+	pgoff_t start;
+	pgoff_t next;
+	pgoff_t nr_falloced;
+	pgoff_t nr_unswapped;
 };
 
 #ifdef CONFIG_TMPFS
@@ -137,12 +102,6 @@ static inline struct shmem_sb_info *SHMEM_SB(struct super_block *sb)
 	return sb->s_fs_info;
 }
 
-/*
- * shmem_file_setup pre-accounts the whole fixed size of a VM object,
- * for shared memory and for shared anonymous (/dev/zero) mappings
- * (unless MAP_NORESERVE and sysctl_overcommit_memory <= 1),
- * consistent with the pre-accounting of private mappings ...
- */
 static inline int shmem_acct_size(unsigned long flags, loff_t size)
 {
 	return (flags & VM_NORESERVE) ?
@@ -168,12 +127,6 @@ static inline int shmem_reacct_size(unsigned long flags,
 	return 0;
 }
 
-/*
- * ... whereas tmpfs objects are accounted incrementally as
- * pages are allocated, in order to allow large sparse files.
- * shmem_getpage reports shmem_acct_block failure as -ENOSPC not -ENOMEM,
- * so that a failure on a sparse tmpfs mapping will give SIGBUS not OOM.
- */
 static inline int shmem_acct_block(unsigned long flags, long pages)
 {
 	if (!(flags & VM_NORESERVE))
@@ -263,18 +216,6 @@ static void shmem_free_inode(struct super_block *sb)
 	}
 }
 
-/**
- * shmem_recalc_inode - recalculate the block usage of an inode
- * @inode: inode to recalc
- *
- * We have to calculate the free blocks since the mm can drop
- * undirtied hole pages behind our back.
- *
- * But normally   info->alloced == inode->i_mapping->nrpages + info->swapped
- * So mm freed is info->alloced - (inode->i_mapping->nrpages + info->swapped)
- *
- * It has to be called with the spinlock held.
- */
 static void shmem_recalc_inode(struct inode *inode)
 {
 	struct shmem_inode_info *info = SHMEM_I(inode);
@@ -296,7 +237,6 @@ bool shmem_charge(struct inode *inode, long pages)
 	if (!shmem_inode_acct_block(inode, pages))
 		return false;
 
-	/* nrpages adjustment first, then shmem_recalc_inode() when balanced */
 	inode->i_mapping->nrpages += pages;
 
 	spin_lock_irqsave(&info->lock, flags);
@@ -313,8 +253,6 @@ void shmem_uncharge(struct inode *inode, long pages)
 	struct shmem_inode_info *info = SHMEM_I(inode);
 	unsigned long flags;
 
-	/* nrpages adjustment done by __delete_from_page_cache() or caller */
-
 	spin_lock_irqsave(&info->lock, flags);
 	info->alloced -= pages;
 	inode->i_blocks -= pages * BLOCKS_PER_PAGE;
@@ -324,9 +262,6 @@ void shmem_uncharge(struct inode *inode, long pages)
 	shmem_inode_unacct_blocks(inode, pages);
 }
 
-/*
- * Replace item expected in radix tree by a new item, while holding tree lock.
- */
 static int shmem_radix_tree_replace(struct address_space *mapping,
 			pgoff_t index, void *expected, void *replacement)
 {
@@ -346,13 +281,6 @@ static int shmem_radix_tree_replace(struct address_space *mapping,
 	return 0;
 }
 
-/*
- * Sometimes, before we decide whether to proceed or to fail, we must check
- * that an entry was not already brought back from swap by a racing thread.
- *
- * Checking page is not enough: by the time a SwapCache page is locked, it
- * might be reused, and again be SwapCache, using the same swap as before.
- */
 static bool shmem_confirm_swap(struct address_space *mapping,
 			       pgoff_t index, swp_entry_t swap)
 {
@@ -364,40 +292,15 @@ static bool shmem_confirm_swap(struct address_space *mapping,
 	return item == swp_to_radix_entry(swap);
 }
 
-/*
- * Definitions for "huge tmpfs": tmpfs mounted with the huge= option
- *
- * SHMEM_HUGE_NEVER:
- *	disables huge pages for the mount;
- * SHMEM_HUGE_ALWAYS:
- *	enables huge pages for the mount;
- * SHMEM_HUGE_WITHIN_SIZE:
- *	only allocate huge pages if the page will be fully within i_size,
- *	also respect fadvise()/madvise() hints;
- * SHMEM_HUGE_ADVISE:
- *	only allocate huge pages if requested with fadvise()/madvise();
- */
-
 #define SHMEM_HUGE_NEVER	0
 #define SHMEM_HUGE_ALWAYS	1
 #define SHMEM_HUGE_WITHIN_SIZE	2
 #define SHMEM_HUGE_ADVISE	3
 
-/*
- * Special values.
- * Only can be set via /sys/kernel/mm/transparent_hugepage/shmem_enabled:
- *
- * SHMEM_HUGE_DENY:
- *	disables huge on shm_mnt and all mounts, for emergency use;
- * SHMEM_HUGE_FORCE:
- *	enables huge on shm_mnt and all mounts, w/o needing option, for testing;
- *
- */
 #define SHMEM_HUGE_DENY		(-1)
 #define SHMEM_HUGE_FORCE	(-2)
 
 #ifdef CONFIG_TRANSPARENT_HUGE_PAGECACHE
-/* ifdef here to avoid bloating shmem.o when not necessary */
 
 int shmem_huge __read_mostly;
 
@@ -459,16 +362,13 @@ static unsigned long shmem_unused_huge_shrink(struct shmem_sb_info *sbinfo,
 	list_for_each_safe(pos, next, &sbinfo->shrinklist) {
 		info = list_entry(pos, struct shmem_inode_info, shrinklist);
 
-		/* pin the inode */
 		inode = igrab(&info->vfs_inode);
 
-		/* inode is about to be evicted */
 		if (!inode) {
 			list_del_init(&info->shrinklist);
 			goto next;
 		}
 
-		/* Check if there's anything to gain */
 		if (round_up(inode->i_size, PAGE_SIZE) ==
 				round_up(inode->i_size, HPAGE_PMD_SIZE)) {
 			list_move(&info->shrinklist, &to_remove);
@@ -504,19 +404,11 @@ next:
 		if (!page)
 			goto drop;
 
-		/* No huge page at the end of the file: nothing to split */
 		if (!PageTransHuge(page)) {
 			put_page(page);
 			goto drop;
 		}
 
-		/*
-		 * Move the inode on the list back to shrinklist if we failed
-		 * to lock the page at this time.
-		 *
-		 * Waiting for the lock may lead to deadlock in the
-		 * reclaim path.
-		 */
 		if (!trylock_page(page)) {
 			put_page(page);
 			goto move_back;
@@ -526,7 +418,6 @@ next:
 		unlock_page(page);
 		put_page(page);
 
-		/* If split failed move the inode on the list back to shrinklist */
 		if (ret)
 			goto move_back;
 
@@ -535,12 +426,6 @@ drop:
 		list_del_init(&info->shrinklist);
 		goto put;
 move_back:
-		/*
-		 * Make sure the inode is either on the global list or deleted
-		 * from any local list before iput() since it could be deleted
-		 * in another thread once we put the inode (then the local list
-		 * is corrupted).
-		 */
 		spin_lock(&sbinfo->shrinklist_lock);
 		list_move(&info->shrinklist, &sbinfo->shrinklist);
 		sbinfo->shrinklist_len++;
@@ -569,7 +454,7 @@ static long shmem_unused_huge_count(struct super_block *sb,
 	struct shmem_sb_info *sbinfo = SHMEM_SB(sb);
 	return READ_ONCE(sbinfo->shrinklist_len);
 }
-#else /* !CONFIG_TRANSPARENT_HUGE_PAGECACHE */
+#else
 
 #define shmem_huge SHMEM_HUGE_DENY
 
@@ -578,11 +463,8 @@ static unsigned long shmem_unused_huge_shrink(struct shmem_sb_info *sbinfo,
 {
 	return 0;
 }
-#endif /* CONFIG_TRANSPARENT_HUGE_PAGECACHE */
+#endif
 
-/*
- * Like add_to_page_cache_locked, but error if expected item has gone.
- */
 static int shmem_add_to_page_cache(struct page *page,
 				   struct address_space *mapping,
 				   pgoff_t index, void *expected)
@@ -642,9 +524,6 @@ static int shmem_add_to_page_cache(struct page *page,
 	return error;
 }
 
-/*
- * Like delete_from_page_cache, but substitutes swap for page.
- */
 static void shmem_delete_from_page_cache(struct page *page, void *radswap)
 {
 	struct address_space *mapping = page->mapping;
@@ -663,9 +542,6 @@ static void shmem_delete_from_page_cache(struct page *page, void *radswap)
 	BUG_ON(error);
 }
 
-/*
- * Remove swap entry from radix tree, free the swap and its page cache.
- */
 static int shmem_free_swap(struct address_space *mapping,
 			   pgoff_t index, void *radswap)
 {
@@ -680,13 +556,6 @@ static int shmem_free_swap(struct address_space *mapping,
 	return 0;
 }
 
-/*
- * Determine (in bytes) how many of the shmem object's pages mapped by the
- * given offsets are swapped out.
- *
- * This is safe to call without i_mutex or mapping->tree_lock thanks to RCU,
- * as long as the inode doesn't go away and racy results are not a problem.
- */
 unsigned long shmem_partial_swap_usage(struct address_space *mapping,
 						pgoff_t start, pgoff_t end)
 {
@@ -722,13 +591,6 @@ unsigned long shmem_partial_swap_usage(struct address_space *mapping,
 	return swapped << PAGE_SHIFT;
 }
 
-/*
- * Determine (in bytes) how many of the shmem object's pages mapped by the
- * given vma is swapped out.
- *
- * This is safe to call without i_mutex or mapping->tree_lock thanks to RCU,
- * as long as the inode doesn't go away and racy results are not a problem.
- */
 unsigned long shmem_swap_usage(struct vm_area_struct *vma)
 {
 	struct inode *inode = file_inode(vma->vm_file);
@@ -736,29 +598,19 @@ unsigned long shmem_swap_usage(struct vm_area_struct *vma)
 	struct address_space *mapping = inode->i_mapping;
 	unsigned long swapped;
 
-	/* Be careful as we don't hold info->lock */
 	swapped = READ_ONCE(info->swapped);
 
-	/*
-	 * The easier cases are when the shmem object has nothing in swap, or
-	 * the vma maps it whole. Then we can simply use the stats that we
-	 * already track.
-	 */
 	if (!swapped)
 		return 0;
 
 	if (!vma->vm_pgoff && vma->vm_end - vma->vm_start >= inode->i_size)
 		return swapped << PAGE_SHIFT;
 
-	/* Here comes the more involved part */
 	return shmem_partial_swap_usage(mapping,
 			linear_page_index(vma, vma->vm_start),
 			linear_page_index(vma, vma->vm_end));
 }
 
-/*
- * SysV IPC SHM_UNLOCK restore Unevictable pages to their evictable lists.
- */
 void shmem_unlock_mapping(struct address_space *mapping)
 {
 	struct pagevec pvec;
@@ -766,14 +618,7 @@ void shmem_unlock_mapping(struct address_space *mapping)
 	pgoff_t index = 0;
 
 	pagevec_init(&pvec, 0);
-	/*
-	 * Minor point, but we might as well stop if someone else SHM_LOCKs it.
-	 */
 	while (!mapping_unevictable(mapping)) {
-		/*
-		 * Avoid pagevec_lookup(): find_get_pages() returns 0 as if it
-		 * has finished, if it hits a row of PAGEVEC_SIZE swap entries.
-		 */
 		pvec.nr = find_get_entries(mapping, index,
 					   PAGEVEC_SIZE, pvec.pages, indices);
 		if (!pvec.nr)
@@ -786,10 +631,6 @@ void shmem_unlock_mapping(struct address_space *mapping)
 	}
 }
 
-/*
- * Remove range of pages and swap entries from radix tree, and free them.
- * If !unfalloc, truncate or punch hole; if unfalloc, undo failed fallocate.
- */
 static void shmem_undo_range(struct inode *inode, loff_t lstart, loff_t lend,
 								 bool unfalloc)
 {
@@ -806,7 +647,7 @@ static void shmem_undo_range(struct inode *inode, loff_t lstart, loff_t lend,
 	int i;
 
 	if (lend == -1)
-		end = -1;	/* unsigned, so actually very big */
+		end = -1;
 
 	pagevec_init(&pvec, 0);
 	index = start;
@@ -837,16 +678,11 @@ static void shmem_undo_range(struct inode *inode, loff_t lstart, loff_t lend,
 				continue;
 
 			if (PageTransTail(page)) {
-				/* Middle of THP: zero out the page */
 				clear_highpage(page);
 				unlock_page(page);
 				continue;
 			} else if (PageTransHuge(page)) {
 				if (index == round_down(end, HPAGE_PMD_NR)) {
-					/*
-					 * Range ends in the middle of THP:
-					 * zero out the page
-					 */
 					clear_highpage(page);
 					unlock_page(page);
 					continue;
@@ -906,10 +742,8 @@ static void shmem_undo_range(struct inode *inode, loff_t lstart, loff_t lend,
 				min(end - index, (pgoff_t)PAGEVEC_SIZE),
 				pvec.pages, indices);
 		if (!pvec.nr) {
-			/* If all gone or hole-punch or unfalloc, we're done */
 			if (index == start || end != -1)
 				break;
-			/* But if truncating, restart to make sure all gone */
 			index = start;
 			continue;
 		}
@@ -924,7 +758,6 @@ static void shmem_undo_range(struct inode *inode, loff_t lstart, loff_t lend,
 				if (unfalloc)
 					continue;
 				if (shmem_free_swap(mapping, index, page)) {
-					/* Swap was replaced by page: retry */
 					index--;
 					break;
 				}
@@ -935,23 +768,13 @@ static void shmem_undo_range(struct inode *inode, loff_t lstart, loff_t lend,
 			lock_page(page);
 
 			if (PageTransTail(page)) {
-				/* Middle of THP: zero out the page */
 				clear_highpage(page);
 				unlock_page(page);
-				/*
-				 * Partial thp truncate due 'start' in middle
-				 * of THP: don't need to look on these pages
-				 * again on !pvec.nr restart.
-				 */
 				if (index != round_down(end, HPAGE_PMD_NR))
 					start++;
 				continue;
 			} else if (PageTransHuge(page)) {
 				if (index == round_down(end, HPAGE_PMD_NR)) {
-					/*
-					 * Range ends in the middle of THP:
-					 * zero out the page
-					 */
 					clear_highpage(page);
 					unlock_page(page);
 					continue;
@@ -966,7 +789,6 @@ static void shmem_undo_range(struct inode *inode, loff_t lstart, loff_t lend,
 					VM_BUG_ON_PAGE(PageWriteback(page), page);
 					truncate_inode_page(mapping, page);
 				} else {
-					/* Page was replaced by swap: retry */
 					unlock_page(page);
 					index--;
 					break;
@@ -1025,7 +847,6 @@ static int shmem_setattr(struct dentry *dentry, struct iattr *attr)
 		loff_t oldsize = inode->i_size;
 		loff_t newsize = attr->ia_size;
 
-		/* protected by i_mutex */
 		if ((newsize < oldsize && (info->seals & F_SEAL_SHRINK)) ||
 		    (newsize > oldsize && (info->seals & F_SEAL_GROW)))
 			return -EPERM;
@@ -1046,21 +867,12 @@ static int shmem_setattr(struct dentry *dentry, struct iattr *attr)
 			if (info->alloced)
 				shmem_truncate_range(inode,
 							newsize, (loff_t)-1);
-			/* unmap again to remove racily COWed private pages */
 			if (oldsize > holebegin)
 				unmap_mapping_range(inode->i_mapping,
 							holebegin, 0, 1);
 
-			/*
-			 * Part of the huge page can be beyond i_size: subject
-			 * to shrink under memory pressure.
-			 */
 			if (IS_ENABLED(CONFIG_TRANSPARENT_HUGE_PAGECACHE)) {
 				spin_lock(&sbinfo->shrinklist_lock);
-				/*
-				 * _careful to defend against unlocked access to
-				 * ->shrink_list in shmem_unused_huge_shrink()
-				 */
 				if (list_empty_careful(&info->shrinklist)) {
 					list_add_tail(&info->shrinklist,
 							&sbinfo->shrinklist);
@@ -1069,6 +881,12 @@ static int shmem_setattr(struct dentry *dentry, struct iattr *attr)
 				spin_unlock(&sbinfo->shrinklist_lock);
 			}
 		}
+	}
+
+	if (attr->ia_valid & ATTR_MODE) {
+		if ((info->seals & F_SEAL_EXEC) &&
+		    ((attr->ia_mode ^ inode->i_mode) & 0111))
+			return -EPERM;
 	}
 
 	setattr_copy(inode, attr);
@@ -1131,9 +949,6 @@ static unsigned long find_swap_entry(struct radix_tree_root *root, void *item)
 	return found;
 }
 
-/*
- * If swap found in inode, free it and move page from swapcache to filecache.
- */
 static int shmem_unuse_inode(struct shmem_inode_info *info,
 			     swp_entry_t swap, struct page **pagep)
 {
@@ -1146,14 +961,8 @@ static int shmem_unuse_inode(struct shmem_inode_info *info,
 	radswap = swp_to_radix_entry(swap);
 	index = find_swap_entry(&mapping->page_tree, radswap);
 	if (index == -1)
-		return -EAGAIN;	/* tell shmem_unuse we found nothing */
+		return -EAGAIN;
 
-	/*
-	 * Move _head_ to start search for next from here.
-	 * But be careful: shmem_evict_inode checks list_empty without taking
-	 * mutex, and there's an instant in list_move_tail when info->swaplist
-	 * would appear empty, if it were the only one on shmem_swaplist.
-	 */
 	if (shmem_swaplist.next != &info->swaplist)
 		list_move_tail(&shmem_swaplist, &info->swaplist);
 
@@ -1162,41 +971,14 @@ static int shmem_unuse_inode(struct shmem_inode_info *info,
 		mutex_unlock(&shmem_swaplist_mutex);
 		error = shmem_replace_page(pagep, gfp, info, index);
 		mutex_lock(&shmem_swaplist_mutex);
-		/*
-		 * We needed to drop mutex to make that restrictive page
-		 * allocation, but the inode might have been freed while we
-		 * dropped it: although a racing shmem_evict_inode() cannot
-		 * complete without emptying the radix_tree, our page lock
-		 * on this swapcache page is not enough to prevent that -
-		 * free_swap_and_cache() of our swap entry will only
-		 * trylock_page(), removing swap from radix_tree whatever.
-		 *
-		 * We must not proceed to shmem_add_to_page_cache() if the
-		 * inode has been freed, but of course we cannot rely on
-		 * inode or mapping or info to check that.  However, we can
-		 * safely check if our swap entry is still in use (and here
-		 * it can't have got reused for another page): if it's still
-		 * in use, then the inode cannot have been freed yet, and we
-		 * can safely proceed (if it's no longer in use, that tells
-		 * nothing about the inode, but we don't need to unuse swap).
-		 */
 		if (!page_swapcount(*pagep))
 			error = -ENOENT;
 	}
 
-	/*
-	 * We rely on shmem_swaplist_mutex, not only to protect the swaplist,
-	 * but also to hold up shmem_evict_inode(): so inode cannot be freed
-	 * beneath us (pagelock doesn't help until the page is in pagecache).
-	 */
 	if (!error)
 		error = shmem_add_to_page_cache(*pagep, mapping, index,
 						radswap);
 	if (error != -ENOMEM) {
-		/*
-		 * Truncation and eviction use free_swap_and_cache(), which
-		 * only does trylock page: if we raced, best clean up here.
-		 */
 		delete_from_swap_cache(*pagep);
 		set_page_dirty(*pagep);
 		if (!error) {
@@ -1209,9 +991,6 @@ static int shmem_unuse_inode(struct shmem_inode_info *info,
 	return error;
 }
 
-/*
- * Search through swapped inodes to find and replace swap by page.
- */
 int shmem_unuse(swp_entry_t swap, struct page *page)
 {
 	struct list_head *this, *next;
@@ -1219,23 +998,13 @@ int shmem_unuse(swp_entry_t swap, struct page *page)
 	struct mem_cgroup *memcg;
 	int error = 0;
 
-	/*
-	 * There's a faint possibility that swap page was replaced before
-	 * caller locked it: caller will come back later with the right page.
-	 */
 	if (unlikely(!PageSwapCache(page) || page_private(page) != swap.val))
 		goto out;
 
-	/*
-	 * Charge page using GFP_KERNEL while we can wait, before taking
-	 * the shmem_swaplist_mutex which might hold up shmem_writepage().
-	 * Charged back to the user (not to caller) when swap account is used.
-	 */
 	error = mem_cgroup_try_charge(page, current->mm, GFP_KERNEL, &memcg,
 			false);
 	if (error)
 		goto out;
-	/* No radix_tree_preload: swap entry keeps a place for page in tree */
 	error = -EAGAIN;
 
 	mutex_lock(&shmem_swaplist_mutex);
@@ -1248,7 +1017,6 @@ int shmem_unuse(swp_entry_t swap, struct page *page)
 		cond_resched();
 		if (error != -EAGAIN)
 			break;
-		/* found nothing in this: move on to search the next */
 	}
 	mutex_unlock(&shmem_swaplist_mutex);
 
@@ -1264,9 +1032,6 @@ out:
 	return error;
 }
 
-/*
- * Move the page from the page cache to the swap cache.
- */
 static int shmem_writepage(struct page *page, struct writeback_control *wbc)
 {
 	struct shmem_inode_info *info;
@@ -1286,29 +1051,11 @@ static int shmem_writepage(struct page *page, struct writeback_control *wbc)
 	if (!total_swap_pages)
 		goto redirty;
 
-	/*
-	 * Our capabilities prevent regular writeback or sync from ever calling
-	 * shmem_writepage; but a stacking filesystem might use ->writepage of
-	 * its underlying filesystem, in which case tmpfs should write out to
-	 * swap only in response to memory pressure, and not for the writeback
-	 * threads or sync.
-	 */
 	if (!wbc->for_reclaim) {
-		WARN_ON_ONCE(1);	/* Still happens? Tell us about it! */
+		WARN_ON_ONCE(1);
 		goto redirty;
 	}
 
-	/*
-	 * This is somewhat ridiculous, but without plumbing a SWAP_MAP_FALLOC
-	 * value into swapfile.c, the only way we can correctly account for a
-	 * fallocated page arriving here is now to initialize it and write it.
-	 *
-	 * That's okay for a page already fallocated earlier, but if we have
-	 * not yet completed the fallocation, then (a) we want to keep track
-	 * of this page in case we have to undo it, and (b) it may not be a
-	 * good idea to continue anyway, once we're pushing into swap.  So
-	 * reactivate the page, and let shmem_fallocate() quit when too many.
-	 */
 	if (!PageUptodate(page)) {
 		if (inode->i_private) {
 			struct shmem_falloc *shmem_falloc;
@@ -1337,14 +1084,6 @@ static int shmem_writepage(struct page *page, struct writeback_control *wbc)
 	if (mem_cgroup_try_charge_swap(page, swap))
 		goto free_swap;
 
-	/*
-	 * Add inode to shmem_unuse()'s list of swapped-out inodes,
-	 * if it's not already there.  Do it now before the page is
-	 * moved to swap cache, when its pagelock no longer protects
-	 * the inode from eviction.  But don't unlock the mutex until
-	 * we've incremented swapped, because shmem_unuse_inode() will
-	 * prune a !swapped inode from the swaplist under this mutex.
-	 */
 	mutex_lock(&shmem_swaplist_mutex);
 	if (list_empty(&info->swaplist))
 		list_add_tail(&info->swaplist, &shmem_swaplist);
@@ -1370,7 +1109,7 @@ free_swap:
 redirty:
 	set_page_dirty(page);
 	if (wbc->for_reclaim)
-		return AOP_WRITEPAGE_ACTIVATE;	/* Return with page locked */
+		return AOP_WRITEPAGE_ACTIVATE;
 	unlock_page(page);
 	return 0;
 }
@@ -1381,7 +1120,7 @@ static void shmem_show_mpol(struct seq_file *seq, struct mempolicy *mpol)
 	char buffer[64];
 
 	if (!mpol || mpol->mode == MPOL_DEFAULT)
-		return;		/* show nothing */
+		return;
 
 	mpol_to_str(buffer, sizeof(buffer), mpol);
 
@@ -1392,14 +1131,14 @@ static struct mempolicy *shmem_get_sbmpol(struct shmem_sb_info *sbinfo)
 {
 	struct mempolicy *mpol = NULL;
 	if (sbinfo->mpol) {
-		spin_lock(&sbinfo->stat_lock);	/* prevent replace/use races */
+		spin_lock(&sbinfo->stat_lock);
 		mpol = sbinfo->mpol;
 		mpol_get(mpol);
 		spin_unlock(&sbinfo->stat_lock);
 	}
 	return mpol;
 }
-#else /* !CONFIG_NUMA || !CONFIG_TMPFS */
+#else
 static inline void shmem_show_mpol(struct seq_file *seq, struct mempolicy *mpol)
 {
 }
@@ -1407,7 +1146,7 @@ static inline struct mempolicy *shmem_get_sbmpol(struct shmem_sb_info *sbinfo)
 {
 	return NULL;
 }
-#endif /* CONFIG_NUMA && CONFIG_TMPFS */
+#endif
 #ifndef CONFIG_NUMA
 #define vm_policy vm_private_data
 #endif
@@ -1415,9 +1154,7 @@ static inline struct mempolicy *shmem_get_sbmpol(struct shmem_sb_info *sbinfo)
 static void shmem_pseudo_vma_init(struct vm_area_struct *vma,
 		struct shmem_inode_info *info, pgoff_t index)
 {
-	/* Create a pseudo vma that just contains the policy */
 	vma->vm_start = 0;
-	/* Bias interleave by inode number to distribute better across nodes */
 	vma->vm_pgoff = index + info->vfs_inode.i_ino;
 	vma->vm_ops = NULL;
 	vma->vm_policy = mpol_shared_policy_lookup(&info->policy, index);
@@ -1425,7 +1162,6 @@ static void shmem_pseudo_vma_init(struct vm_area_struct *vma,
 
 static void shmem_pseudo_vma_destroy(struct vm_area_struct *vma)
 {
-	/* Drop reference taken by mpol_shared_policy_lookup() */
 	mpol_cond_put(vma->vm_policy);
 }
 
@@ -1518,18 +1254,6 @@ failed:
 	return ERR_PTR(err);
 }
 
-/*
- * When a page is moved from swapcache to shmem filecache (either by the
- * usual swapin of shmem_getpage_gfp(), or by the less common swapoff of
- * shmem_unuse_inode()), it may have been read in earlier from swap, in
- * ignorance of the mapping it belongs to.  If that mapping has special
- * constraints (like the gma500 GEM driver, which requires RAM below 4GB),
- * we may need to copy to a suitable page before moving to filecache.
- *
- * In a future release, this may well be extended to respect cpuset and
- * NUMA mempolicy, and applied also to anonymous pages in do_swap_page();
- * but for now it is a simple matter of zone.
- */
 static bool shmem_should_replace_page(struct page *page, gfp_t gfp)
 {
 	return page_zonenum(page) > gfp_zone(gfp);
@@ -1549,10 +1273,6 @@ static int shmem_replace_page(struct page **pagep, gfp_t gfp,
 	swap_index = swp_offset(entry);
 	swap_mapping = page_mapping(oldpage);
 
-	/*
-	 * We have arrived here because our zones are constrained, so don't
-	 * limit chance of success by further cpuset and node constraints.
-	 */
 	gfp &= ~GFP_CONSTRAINT_MASK;
 	newpage = shmem_alloc_page(gfp, info, index);
 	if (!newpage)
@@ -1568,10 +1288,6 @@ static int shmem_replace_page(struct page **pagep, gfp_t gfp,
 	set_page_private(newpage, entry.val);
 	SetPageSwapCache(newpage);
 
-	/*
-	 * Our caller will very soon move newpage out of swapcache, but it's
-	 * a nice clean interface for us to replace oldpage by newpage there.
-	 */
 	spin_lock_irq(&swap_mapping->tree_lock);
 	error = shmem_radix_tree_replace(swap_mapping, swap_index, oldpage,
 								   newpage);
@@ -1582,11 +1298,6 @@ static int shmem_replace_page(struct page **pagep, gfp_t gfp,
 	spin_unlock_irq(&swap_mapping->tree_lock);
 
 	if (unlikely(error)) {
-		/*
-		 * Is this possible?  I think not, now that our callers check
-		 * both PageSwapCache and page_private after getting page lock;
-		 * but be defensive.  Reverse old to newpage for clear and free.
-		 */
 		oldpage = newpage;
 	} else {
 		mem_cgroup_migrate(oldpage, newpage);
@@ -1603,16 +1314,6 @@ static int shmem_replace_page(struct page **pagep, gfp_t gfp,
 	return error;
 }
 
-/*
- * shmem_getpage_gfp - find page in cache, or get from swap, or allocate
- *
- * If we allocate a new one we do not mark it dirty. That's up to the
- * vm. If we swap it in we mark it dirty since we also free the swap
- * entry since a page cannot live in both the swap and page cache.
- *
- * vma, vmf, and fault_type are only supplied by shmem_fault:
- * otherwise they are NULL.
- */
 static int shmem_getpage_gfp(struct inode *inode, pgoff_t index,
 	struct page **pagep, enum sgp_type sgp, gfp_t gfp,
 	struct vm_area_struct *vma, struct vm_fault *vmf, int *fault_type)
@@ -1661,7 +1362,6 @@ repeat:
 	if (page && sgp == SGP_WRITE)
 		mark_page_accessed(page);
 
-	/* fallocated page? */
 	if (page && !PageUptodate(page)) {
 		if (sgp != SGP_READ)
 			goto clear;
@@ -1674,24 +1374,17 @@ repeat:
 		return 0;
 	}
 
-	/*
-	 * Fast cache lookup did not find it:
-	 * bring it back from swap or allocate.
-	 */
 	sbinfo = SHMEM_SB(inode->i_sb);
 	charge_mm = vma ? vma->vm_mm : current->mm;
 
 	if (swap.val) {
-		/* Look it up and read it in.. */
 		page = lookup_swap_cache(swap, NULL, 0);
 		if (!page) {
-			/* Or update major stats only when swapin succeeds?? */
 			if (fault_type) {
 				*fault_type |= VM_FAULT_MAJOR;
 				count_vm_event(PGMAJFAULT);
 				count_memcg_event_mm(charge_mm, PGMAJFAULT);
 			}
-			/* Here we actually start the io */
 			page = shmem_swapin(swap, gfp, info, index);
 			if (!page) {
 				error = -ENOMEM;
@@ -1699,11 +1392,10 @@ repeat:
 			}
 		}
 
-		/* We have to do this with page locked to prevent races */
 		lock_page(page);
 		if (!PageSwapCache(page) || page_private(page) != swap.val ||
 		    !shmem_confirm_swap(mapping, index, swap)) {
-			error = -EEXIST;	/* try again */
+			error = -EEXIST;
 			goto unlock;
 		}
 		if (!PageUptodate(page)) {
@@ -1723,18 +1415,6 @@ repeat:
 		if (!error) {
 			error = shmem_add_to_page_cache(page, mapping, index,
 						swp_to_radix_entry(swap));
-			/*
-			 * We already confirmed swap under page lock, and make
-			 * no memory allocation here, so usually no possibility
-			 * of error; but free_swap_and_cache() only trylocks a
-			 * page, so it is just possible that the entry has been
-			 * truncated or holepunched since swap was confirmed.
-			 * shmem_undo_range() will have done some of the
-			 * unaccounting, now delete_from_swap_cache() will do
-			 * the rest.
-			 * Reset swap.val? No, leave it so "failed" goes back to
-			 * "repeat": reading a hole and writing should succeed.
-			 */
 			if (error) {
 				mem_cgroup_cancel_charge(page, memcg, false);
 				delete_from_swap_cache(page);
@@ -1763,7 +1443,6 @@ repeat:
 			return 0;
 		}
 
-		/* shmem_symlink() */
 		if (mapping->a_ops != &shmem_aops)
 			goto alloc_nohuge;
 		if (shmem_huge == SHMEM_HUGE_DENY || sgp_huge == SGP_NOHUGE)
@@ -1781,11 +1460,9 @@ repeat:
 			if (i_size >= HPAGE_PMD_SIZE &&
 					i_size >> PAGE_SHIFT >= off)
 				goto alloc_huge;
-			/* fallthrough */
 		case SHMEM_HUGE_ADVISE:
 			if (sgp_huge == SGP_HUGE)
 				goto alloc_huge;
-			/* TODO: implement fadvise() hints */
 			goto alloc_nohuge;
 		}
 
@@ -1801,10 +1478,6 @@ alloc_nohuge:		page = shmem_alloc_and_acct_page(gfp, inode,
 			page = NULL;
 			if (error != -ENOSPC)
 				goto failed;
-			/*
-			 * Try to reclaim some spece by splitting a huge page
-			 * beyond i_size on the filesystem.
-			 */
 			while (retry--) {
 				int ret;
 				ret = shmem_unused_huge_shrink(sbinfo, NULL, 1);
@@ -1854,15 +1527,7 @@ alloc_nohuge:		page = shmem_alloc_and_acct_page(gfp, inode,
 		if (PageTransHuge(page) &&
 				DIV_ROUND_UP(i_size_read(inode), PAGE_SIZE) <
 				hindex + HPAGE_PMD_NR - 1) {
-			/*
-			 * Part of the huge page is beyond i_size: subject
-			 * to shrink under memory pressure.
-			 */
 			spin_lock(&sbinfo->shrinklist_lock);
-			/*
-			 * _careful to defend against unlocked access to
-			 * ->shrink_list in shmem_unused_huge_shrink()
-			 */
 			if (list_empty_careful(&info->shrinklist)) {
 				list_add_tail(&info->shrinklist,
 						&sbinfo->shrinklist);
@@ -1871,17 +1536,9 @@ alloc_nohuge:		page = shmem_alloc_and_acct_page(gfp, inode,
 			spin_unlock(&sbinfo->shrinklist_lock);
 		}
 
-		/*
-		 * Let SGP_FALLOC use the SGP_WRITE optimization on a new page.
-		 */
 		if (sgp == SGP_FALLOC)
 			sgp = SGP_WRITE;
 clear:
-		/*
-		 * Let SGP_WRITE caller clear ends if write does not fill page;
-		 * but SGP_FALLOC on a page fallocated earlier must initialize
-		 * it now, lest undo on failure cancel our earlier guarantee.
-		 */
 		if (sgp != SGP_WRITE && !PageUptodate(page)) {
 			struct page *head = compound_head(page);
 			int i;
@@ -1894,7 +1551,6 @@ clear:
 		}
 	}
 
-	/* Perhaps the file has been truncated since we checked */
 	if (sgp <= SGP_CACHE &&
 	    ((loff_t)index << PAGE_SHIFT) >= i_size_read(inode)) {
 		if (alloced) {
@@ -1910,9 +1566,6 @@ clear:
 	*pagep = page + index - hindex;
 	return 0;
 
-	/*
-	 * Error recovery.
-	 */
 unacct:
 	shmem_inode_unacct_blocks(inode, 1 << compound_order(page));
 
@@ -1935,16 +1588,11 @@ unlock:
 		spin_unlock_irq(&info->lock);
 		goto repeat;
 	}
-	if (error == -EEXIST)	/* from above or from radix_tree_insert */
+	if (error == -EEXIST)
 		goto repeat;
 	return error;
 }
 
-/*
- * This is like autoremove_wake_function, but it removes the wait queue
- * entry unconditionally - even if something else had already woken the
- * target.
- */
 static int synchronous_wake_function(wait_queue_entry_t *wait, unsigned mode, int sync, void *key)
 {
 	int ret = default_wake_function(wait, mode, sync, key);
@@ -1961,23 +1609,6 @@ static int shmem_fault(struct vm_fault *vmf)
 	int error;
 	int ret = VM_FAULT_LOCKED;
 
-	/*
-	 * Trinity finds that probing a hole which tmpfs is punching can
-	 * prevent the hole-punch from ever completing: which in turn
-	 * locks writers out with its hold on i_mutex.  So refrain from
-	 * faulting pages into the hole while it's being punched.  Although
-	 * shmem_undo_range() does remove the additions, it may be unable to
-	 * keep up, as each new page needs its own unmap_mapping_range() call,
-	 * and the i_mmap tree grows ever slower to scan if new vmas are added.
-	 *
-	 * It does not matter if we sometimes reach this check just before the
-	 * hole-punch begins, so that one fault then races with the punch:
-	 * we just need to make racing faults a rare case.
-	 *
-	 * The implementation below would be much simpler if we just used a
-	 * standard mutex or completion: but we cannot take i_mutex in fault,
-	 * and bloating every shmem inode for this unlikely case would be sad.
-	 */
 	if (unlikely(inode->i_private)) {
 		struct shmem_falloc *shmem_falloc;
 
@@ -1993,7 +1624,6 @@ static int shmem_fault(struct vm_fault *vmf)
 			ret = VM_FAULT_NOPAGE;
 			if ((vmf->flags & FAULT_FLAG_ALLOW_RETRY) &&
 			   !(vmf->flags & FAULT_FLAG_RETRY_NOWAIT)) {
-				/* It's polite to up mmap_sem if we can */
 				up_read(&vma->vm_mm->mmap_sem);
 				ret = VM_FAULT_RETRY;
 			}
@@ -2004,13 +1634,6 @@ static int shmem_fault(struct vm_fault *vmf)
 			spin_unlock(&inode->i_lock);
 			schedule();
 
-			/*
-			 * shmem_falloc_waitq points into the shmem_fallocate()
-			 * stack of the hole-punching task: shmem_falloc_waitq
-			 * is usually invalid by the time we reach here, but
-			 * finish_wait() does not dereference it in that case;
-			 * though i_lock needed lest racing with wake_up_all().
-			 */
 			spin_lock(&inode->i_lock);
 			finish_wait(shmem_falloc_waitq, &shmem_fault_wait);
 			spin_unlock(&inode->i_lock);
@@ -2067,12 +1690,6 @@ unsigned long shmem_get_unmapped_area(struct file *file,
 		return addr;
 	if (flags & MAP_FIXED)
 		return addr;
-	/*
-	 * Our priority is to support MAP_SHARED mapped hugely;
-	 * and support MAP_PRIVATE mapped hugely too, until it is COWed.
-	 * But if caller specified an address hint and we allocated area there
-	 * successfully, respect that as before.
-	 */
 	if (uaddr == addr)
 		return addr;
 
@@ -2083,10 +1700,6 @@ unsigned long shmem_get_unmapped_area(struct file *file,
 			VM_BUG_ON(file->f_op != &shmem_file_operations);
 			sb = file_inode(file)->i_sb;
 		} else {
-			/*
-			 * Called directly from mm/mmap.c, or drivers/char/mem.c
-			 * for "/dev/zero", to create a shared anonymous object.
-			 */
 			if (IS_ERR(shm_mnt))
 				return addr;
 			sb = shm_mnt->mnt_sb;
@@ -2147,11 +1760,6 @@ int shmem_lock(struct file *file, int lock, struct user_struct *user)
 	struct shmem_inode_info *info = SHMEM_I(inode);
 	int retval = -ENOMEM;
 
-	/*
-	 * What serializes the accesses to info->flags?
-	 * ipc_lock_object() when called from shmctl_do_lock(),
-	 * no serialization needed when called from shm_destroy().
-	 */
 	if (lock && !(info->flags & VM_LOCKED)) {
 		if (!user_shm_lock(inode->i_size, user))
 			goto out_nomem;
@@ -2173,20 +1781,16 @@ static int shmem_mmap(struct file *file, struct vm_area_struct *vma)
 {
 	struct shmem_inode_info *info = SHMEM_I(file_inode(file));
 
+	if (info->seals & F_SEAL_EXEC) {
+		if (vma->vm_flags & VM_EXEC)
+			return -EPERM;
+		vma->vm_flags &= ~VM_MAYEXEC;
+	}
 
 	if (info->seals & F_SEAL_FUTURE_WRITE) {
-		/*
-		 * New PROT_WRITE and MAP_SHARED mmaps are not allowed when
-		 * "future write" seal active.
-		 */
 		if ((vma->vm_flags & VM_SHARED) && (vma->vm_flags & VM_WRITE))
 			return -EPERM;
 
-		/*
-		 * Since the F_SEAL_FUTURE_WRITE seals allow for a MAP_SHARED
-		 * read-only mapping, take care to not allow mprotect to revert
-		 * protections.
-		 */
 		vma->vm_flags &= ~(VM_MAYWRITE);
 	}
 
@@ -2241,16 +1845,11 @@ static struct inode *shmem_get_inode(struct super_block *sb, const struct inode 
 			break;
 		case S_IFDIR:
 			inc_nlink(inode);
-			/* Some things misbehave if size == 0 on a directory */
 			inode->i_size = 2 * BOGO_DIRENT_SIZE;
 			inode->i_op = &shmem_dir_inode_operations;
 			inode->i_fop = &simple_dir_operations;
 			break;
 		case S_IFLNK:
-			/*
-			 * Must not load anything in the rbtree,
-			 * mpol_free_shared_policy will not be called.
-			 */
 			mpol_shared_policy_init(&info->policy, NULL);
 			break;
 		}
@@ -2287,11 +1886,6 @@ int shmem_mfill_atomic_pte(struct mm_struct *dst_mm,
 	pgoff_t max_off;
 
 	if (!shmem_inode_acct_block(inode, 1)) {
-		/*
-		 * We may have got a page, returned -ENOENT triggering a retry,
-		 * and now we find ourselves with -ENOMEM. Release the page, to
-		 * avoid a BUG_ON in our caller.
-		 */
 		if (unlikely(*pagep)) {
 			put_page(*pagep);
 			*pagep = NULL;
@@ -2305,21 +1899,19 @@ int shmem_mfill_atomic_pte(struct mm_struct *dst_mm,
 		if (!page)
 			goto out_unacct_blocks;
 
-		if (!zeropage) {	/* COPY */
+		if (!zeropage) {
 			page_kaddr = kmap_atomic(page);
 			ret = copy_from_user(page_kaddr,
 					     (const void __user *)src_addr,
 					     PAGE_SIZE);
 			kunmap_atomic(page_kaddr);
 
-			/* fallback to copy_from_user outside mmap_sem */
 			if (unlikely(ret)) {
 				*pagep = page;
 				ret = -ENOENT;
-				/* don't free the page */
 				goto out_unacct_blocks;
 			}
-		} else {		/* ZEROPAGE */
+		} else {
 			clear_highpage(page);
 		}
 	} else {
@@ -2377,7 +1969,7 @@ out_unacct_blocks:
 	shmem_inode_unacct_blocks(inode, 1);
 	return ret;
 }
-#endif /* CONFIG_USERFAULTFD */
+#endif
 
 #ifdef CONFIG_TMPFS
 static const struct inode_operations shmem_symlink_inode_operations;
@@ -2398,7 +1990,6 @@ shmem_write_begin(struct file *file, struct address_space *mapping,
 	struct shmem_inode_info *info = SHMEM_I(inode);
 	pgoff_t index = pos >> PAGE_SHIFT;
 
-	/* i_mutex is held by caller */
 	if (unlikely(info->seals & (F_SEAL_GROW |
 				   F_SEAL_WRITE | F_SEAL_FUTURE_WRITE))) {
 		if (info->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE))
@@ -2458,11 +2049,6 @@ static ssize_t shmem_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	ssize_t retval = 0;
 	loff_t *ppos = &iocb->ki_pos;
 
-	/*
-	 * Might this read be for a stacking filesystem?  Then when reading
-	 * holes of a sparse file, we actually need to allocate those pages,
-	 * and even mark them dirty, so it cannot exceed the max_blocks limit.
-	 */
 	if (!iter_is_iovec(to))
 		sgp = SGP_CACHE;
 
@@ -2496,10 +2082,6 @@ static ssize_t shmem_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 			unlock_page(page);
 		}
 
-		/*
-		 * We must evaluate after, since reads (unlike writes)
-		 * are called without i_mutex protection against truncate
-		 */
 		nr = PAGE_SIZE;
 		i_size = i_size_read(inode);
 		end_index = i_size >> PAGE_SHIFT;
@@ -2514,16 +2096,8 @@ static ssize_t shmem_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 		nr -= offset;
 
 		if (page) {
-			/*
-			 * If users can be writing to this page using arbitrary
-			 * virtual addresses, take care about potential aliasing
-			 * before reading the page on the kernel side.
-			 */
 			if (mapping_writably_mapped(mapping))
 				flush_dcache_page(page);
-			/*
-			 * Mark the page accessed if we read the beginning.
-			 */
 			if (!offset)
 				mark_page_accessed(page);
 		} else {
@@ -2531,10 +2105,6 @@ static ssize_t shmem_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 			get_page(page);
 		}
 
-		/*
-		 * Ok, we have the page, and it's up-to-date, so
-		 * now we can copy it to user space...
-		 */
 		ret = copy_page_to_iter(page, offset, nr, to);
 		retval += ret;
 		offset += ret;
@@ -2556,9 +2126,6 @@ static ssize_t shmem_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	return retval ? retval : error;
 }
 
-/*
- * llseek SEEK_DATA or SEEK_HOLE through the radix_tree.
- */
 static pgoff_t shmem_seek_hole_data(struct address_space *mapping,
 				    pgoff_t index, pgoff_t end, int whence)
 {
@@ -2569,7 +2136,7 @@ static pgoff_t shmem_seek_hole_data(struct address_space *mapping,
 	int i;
 
 	pagevec_init(&pvec, 0);
-	pvec.nr = 1;		/* start small: we may be there already */
+	pvec.nr = 1;
 	while (!done) {
 		pvec.nr = find_get_entries(mapping, index,
 					pvec.nr, pvec.pages, indices);
@@ -2617,7 +2184,6 @@ static loff_t shmem_file_llseek(struct file *file, loff_t offset, int whence)
 		return generic_file_llseek_size(file, offset, whence,
 					MAX_LFS_FILESIZE, i_size_read(inode));
 	inode_lock(inode);
-	/* We're holding i_mutex so we can access i_size directly */
 
 	if (offset < 0 || offset >= inode->i_size)
 		offset = -ENXIO;
@@ -2642,12 +2208,8 @@ static loff_t shmem_file_llseek(struct file *file, loff_t offset, int whence)
 	return offset;
 }
 
-/*
- * We need a tag: a new tag would expand every radix_tree_node by 8 bytes,
- * so reuse a tag which we firmly believe is never set or cleared on shmem.
- */
 #define SHMEM_TAG_PINNED        PAGECACHE_TAG_TOWRITE
-#define LAST_SCAN               4       /* about 150ms max */
+#define LAST_SCAN               4
 
 static void shmem_tag_pins(struct address_space *mapping)
 {
@@ -2685,15 +2247,6 @@ static void shmem_tag_pins(struct address_space *mapping)
 	spin_unlock_irq(&mapping->tree_lock);
 }
 
-/*
- * Setting SEAL_WRITE requires us to verify there's no pending writer. However,
- * via get_user_pages(), drivers might have some pending I/O without any active
- * user-space mappings (eg., direct-IO, AIO). Therefore, we look at all pages
- * and see whether it has an elevated ref-count. If so, we tag them and wait for
- * them to be dropped.
- * The caller must guarantee that no new user will acquire writable references
- * to those pages to avoid races.
- */
 static int shmem_wait_for_pins(struct address_space *mapping)
 {
 	struct radix_tree_iter iter;
@@ -2734,11 +2287,6 @@ static int shmem_wait_for_pins(struct address_space *mapping)
 				if (scan < LAST_SCAN)
 					goto continue_resched;
 
-				/*
-				 * On the last scan, we clean up all those tags
-				 * we inserted; but make a note that we still
-				 * found pages pinned.
-				 */
 				error = -EBUSY;
 			}
 
@@ -2762,43 +2310,14 @@ continue_resched:
 		     F_SEAL_SHRINK | \
 		     F_SEAL_GROW | \
 		     F_SEAL_WRITE | \
-		     F_SEAL_FUTURE_WRITE)
+		     F_SEAL_FUTURE_WRITE | \
+		     F_SEAL_EXEC)
 
 int shmem_add_seals(struct file *file, unsigned int seals)
 {
 	struct inode *inode = file_inode(file);
 	struct shmem_inode_info *info = SHMEM_I(inode);
 	int error;
-
-	/*
-	 * SEALING
-	 * Sealing allows multiple parties to share a shmem-file but restrict
-	 * access to a specific subset of file operations. Seals can only be
-	 * added, but never removed. This way, mutually untrusted parties can
-	 * share common memory regions with a well-defined policy. A malicious
-	 * peer can thus never perform unwanted operations on a shared object.
-	 *
-	 * Seals are only supported on special shmem-files and always affect
-	 * the whole underlying inode. Once a seal is set, it may prevent some
-	 * kinds of access to the file. Currently, the following seals are
-	 * defined:
-	 *   SEAL_SEAL: Prevent further seals from being set on this file
-	 *   SEAL_SHRINK: Prevent the file from shrinking
-	 *   SEAL_GROW: Prevent the file from growing
-	 *   SEAL_WRITE: Prevent write access to the file
-	 *
-	 * As we don't require any trust relationship between two parties, we
-	 * must prevent seals from being removed. Therefore, sealing a file
-	 * only adds a given set of seals to the file, it never touches
-	 * existing seals. Furthermore, the "setting seals"-operation can be
-	 * sealed itself, which basically prevents any further seal from being
-	 * added.
-	 *
-	 * Semantics of sealing are only defined on volatile files. Only
-	 * anonymous shmem files support sealing. More importantly, seals are
-	 * never written to disk. Therefore, there's no plan to support it on
-	 * other file types.
-	 */
 
 	if (file->f_op != &shmem_file_operations)
 		return -EINVAL;
@@ -2826,6 +2345,20 @@ int shmem_add_seals(struct file *file, unsigned int seals)
 		}
 	}
 
+	if ((seals & F_SEAL_EXEC) && !(info->seals & F_SEAL_EXEC)) {
+		if (inode->i_mode & 0111) {
+			error = mapping_deny_writable(file->f_mapping);
+			if (error)
+				goto unlock;
+
+			error = shmem_wait_for_pins(file->f_mapping);
+			if (error) {
+				mapping_allow_writable(file->f_mapping);
+				goto unlock;
+			}
+		}
+	}
+
 	info->seals |= seals;
 	error = 0;
 
@@ -2850,7 +2383,6 @@ long shmem_fcntl(struct file *file, unsigned int cmd, unsigned long arg)
 
 	switch (cmd) {
 	case F_ADD_SEALS:
-		/* disallow upper 32bit */
 		if (arg > UINT_MAX)
 			return -EINVAL;
 
@@ -2888,7 +2420,6 @@ static long shmem_fallocate(struct file *file, int mode, loff_t offset,
 		loff_t unmap_end = round_down(offset + len, PAGE_SIZE) - 1;
 		DECLARE_WAIT_QUEUE_HEAD_ONSTACK(shmem_falloc_waitq);
 
-		/* protected by i_mutex */
 		if (info->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE)) {
 			error = -EPERM;
 			goto out;
@@ -2905,7 +2436,6 @@ static long shmem_fallocate(struct file *file, int mode, loff_t offset,
 			unmap_mapping_range(mapping, unmap_start,
 					    1 + unmap_end - unmap_start, 0);
 		shmem_truncate_range(inode, offset, offset + len - 1);
-		/* No need to unmap again: hole-punching leaves COWed pages */
 
 		spin_lock(&inode->i_lock);
 		inode->i_private = NULL;
@@ -2916,7 +2446,6 @@ static long shmem_fallocate(struct file *file, int mode, loff_t offset,
 		goto out;
 	}
 
-	/* We need to check rlimit even when FALLOC_FL_KEEP_SIZE */
 	error = inode_newsize_ok(inode, offset + len);
 	if (error)
 		goto out;
@@ -2928,7 +2457,6 @@ static long shmem_fallocate(struct file *file, int mode, loff_t offset,
 
 	start = offset >> PAGE_SHIFT;
 	end = (offset + len + PAGE_SIZE - 1) >> PAGE_SHIFT;
-	/* Try to avoid a swapstorm if len is impossible to satisfy */
 	if (sbinfo->max_blocks && end - start > sbinfo->max_blocks) {
 		error = -ENOSPC;
 		goto out;
@@ -2946,10 +2474,6 @@ static long shmem_fallocate(struct file *file, int mode, loff_t offset,
 	for (index = start; index < end; index++) {
 		struct page *page;
 
-		/*
-		 * Good, the fallocate(2) manpage permits EINTR: we may have
-		 * been interrupted because we are using up too much memory.
-		 */
 		if (signal_pending(current))
 			error = -EINTR;
 		else if (shmem_falloc.nr_unswapped > shmem_falloc.nr_falloced)
@@ -2957,7 +2481,6 @@ static long shmem_fallocate(struct file *file, int mode, loff_t offset,
 		else
 			error = shmem_getpage(inode, index, &page, SGP_FALLOC);
 		if (error) {
-			/* Remove the !PageUptodate pages we added */
 			if (index > start) {
 				shmem_undo_range(inode,
 				    (loff_t)start << PAGE_SHIFT,
@@ -2966,21 +2489,10 @@ static long shmem_fallocate(struct file *file, int mode, loff_t offset,
 			goto undone;
 		}
 
-		/*
-		 * Inform shmem_writepage() how far we have reached.
-		 * No need for lock or barrier: we have the page lock.
-		 */
 		shmem_falloc.next++;
 		if (!PageUptodate(page))
 			shmem_falloc.nr_falloced++;
 
-		/*
-		 * If !PageUptodate, leave it that way so that freeable pages
-		 * can be recognized if we need to rollback on error later.
-		 * But set_page_dirty so that memory pressure will swap rather
-		 * than free the pages we are allocating (and SGP_CACHE pages
-		 * might still be clean: we now need to mark those dirty too).
-		 */
 		set_page_dirty(page);
 		unlock_page(page);
 		put_page(page);
@@ -3016,13 +2528,9 @@ static int shmem_statfs(struct dentry *dentry, struct kstatfs *buf)
 		buf->f_files = sbinfo->max_inodes;
 		buf->f_ffree = sbinfo->free_inodes;
 	}
-	/* else leave those fields 0 like simple_statfs */
 	return 0;
 }
 
-/*
- * File creation. Allocate an inode, and we're done..
- */
 static int
 shmem_mknod(struct inode *dir, struct dentry *dentry, umode_t mode, dev_t dev)
 {
@@ -3044,7 +2552,7 @@ shmem_mknod(struct inode *dir, struct dentry *dentry, umode_t mode, dev_t dev)
 		dir->i_size += BOGO_DIRENT_SIZE;
 		dir->i_ctime = dir->i_mtime = current_time(dir);
 		d_instantiate(dentry, inode);
-		dget(dentry); /* Extra count - pin the dentry in core */
+		dget(dentry);
 	}
 	return error;
 out_iput:
@@ -3092,21 +2600,11 @@ static int shmem_create(struct inode *dir, struct dentry *dentry, umode_t mode,
 	return shmem_mknod(dir, dentry, mode | S_IFREG, 0);
 }
 
-/*
- * Link a file..
- */
 static int shmem_link(struct dentry *old_dentry, struct inode *dir, struct dentry *dentry)
 {
 	struct inode *inode = d_inode(old_dentry);
 	int ret = 0;
 
-	/*
-	 * No ordinary (disk based) filesystem counts links as inodes;
-	 * but each new link needs a new dentry, pinning lowmem, and
-	 * tmpfs dentries cannot be pruned until they are unlinked.
-	 * But if an O_TMPFILE file is linked into the tmpfs, the
-	 * first link must skip that, to get the accounting right.
-	 */
 	if (inode->i_nlink) {
 		ret = shmem_reserve_inode(inode->i_sb);
 		if (ret)
@@ -3116,8 +2614,8 @@ static int shmem_link(struct dentry *old_dentry, struct inode *dir, struct dentr
 	dir->i_size += BOGO_DIRENT_SIZE;
 	inode->i_ctime = dir->i_ctime = dir->i_mtime = current_time(inode);
 	inc_nlink(inode);
-	ihold(inode);	/* New dentry reference */
-	dget(dentry);		/* Extra pinning count for the created dentry */
+	ihold(inode);
+	dget(dentry);
 	d_instantiate(dentry, inode);
 out:
 	return ret;
@@ -3133,7 +2631,7 @@ static int shmem_unlink(struct inode *dir, struct dentry *dentry)
 	dir->i_size -= BOGO_DIRENT_SIZE;
 	inode->i_ctime = dir->i_ctime = dir->i_mtime = current_time(inode);
 	drop_nlink(inode);
-	dput(dentry);	/* Undo the count from "create" - this does all the work */
+	dput(dentry);
 	return 0;
 }
 
@@ -3184,23 +2682,10 @@ static int shmem_whiteout(struct inode *old_dir, struct dentry *old_dentry)
 	if (error)
 		return error;
 
-	/*
-	 * Cheat and hash the whiteout while the old dentry is still in
-	 * place, instead of playing games with FS_RENAME_DOES_D_MOVE.
-	 *
-	 * d_lookup() will consistently find one of them at this point,
-	 * not sure which one, but that isn't even important.
-	 */
 	d_rehash(whiteout);
 	return 0;
 }
 
-/*
- * The VFS layer already does all the dentry stuff for rename,
- * we just have to decrement the usage count for the target if
- * it exists so that the VFS layer correctly free's it when it
- * gets overwritten.
- */
 static int shmem_rename2(struct inode *old_dir, struct dentry *old_dentry, struct inode *new_dir, struct dentry *new_dentry, unsigned int flags)
 {
 	struct inode *inode = d_inode(old_dentry);
@@ -3330,16 +2815,6 @@ static const char *shmem_get_link(struct dentry *dentry,
 }
 
 #ifdef CONFIG_TMPFS_XATTR
-/*
- * Superblocks without xattr inode operations may get some security.* xattr
- * support from the LSM "for free". As soon as we have any other xattrs
- * like ACLs, we also need to implement the security.* handlers at
- * filesystem level, though.
- */
-
-/*
- * Callback for security_inode_init_security() for acquiring xattrs.
- */
 static int shmem_initxattrs(struct inode *inode,
 			    const struct xattr *xattr_array,
 			    void *fs_info)
@@ -3421,7 +2896,7 @@ static ssize_t shmem_listxattr(struct dentry *dentry, char *buffer, size_t size)
 	struct shmem_inode_info *info = SHMEM_I(d_inode(dentry));
 	return simple_xattr_list(d_inode(dentry), &info->xattrs, buffer, size);
 }
-#endif /* CONFIG_TMPFS_XATTR */
+#endif
 
 static const struct inode_operations shmem_short_symlink_operations = {
 	.get_link	= simple_get_link,
@@ -3482,11 +2957,6 @@ static int shmem_encode_fh(struct inode *inode, __u32 *fh, int *len,
 	}
 
 	if (inode_unhashed(inode)) {
-		/* Unfortunately insert_inode_hash is not idempotent,
-		 * so as we hash inodes here rather than at creation
-		 * time, we need a lock to ensure we only try
-		 * to do it once
-		 */
 		static DEFINE_SPINLOCK(lock);
 		spin_lock(&lock);
 		if (inode_unhashed(inode))
@@ -3520,11 +2990,6 @@ static int shmem_parse_options(char *options, struct shmem_sb_info *sbinfo,
 	while (options != NULL) {
 		this_char = options;
 		for (;;) {
-			/*
-			 * NUL-terminate this option: unfortunately,
-			 * mount options form a comma-separated list,
-			 * but mpol's nodelist may also contain commas.
-			 */
 			options = strchr(options, ',');
 			if (options == NULL)
 				break;
@@ -3641,11 +3106,6 @@ static int shmem_remount_fs(struct super_block *sb, int *flags, char *data)
 		goto out;
 	if (config.max_inodes < inodes)
 		goto out;
-	/*
-	 * Those tests disallow limited->unlimited while any are in use;
-	 * but we must separately disallow unlimited->limited, because
-	 * in that case we have no record of how much is already in use.
-	 */
 	if (config.max_blocks && !sbinfo->max_blocks)
 		goto out;
 	if (config.max_inodes && !sbinfo->max_inodes)
@@ -3657,12 +3117,9 @@ static int shmem_remount_fs(struct super_block *sb, int *flags, char *data)
 	sbinfo->max_inodes  = config.max_inodes;
 	sbinfo->free_inodes = config.max_inodes - inodes;
 
-	/*
-	 * Preserve previous mempolicy unless mpol remount option was specified.
-	 */
 	if (config.mpol) {
 		mpol_put(sbinfo->mpol);
-		sbinfo->mpol = config.mpol;	/* transfers initial ref */
+		sbinfo->mpol = config.mpol;
 	}
 out:
 	spin_unlock(&sbinfo->stat_lock);
@@ -3687,7 +3144,6 @@ static int shmem_show_options(struct seq_file *seq, struct dentry *root)
 		seq_printf(seq, ",gid=%u",
 				from_kgid_munged(&init_user_ns, sbinfo->gid));
 #ifdef CONFIG_TRANSPARENT_HUGE_PAGECACHE
-	/* Rightly or wrongly, show huge mount option unmasked by shmem_huge */
 	if (sbinfo->huge)
 		seq_printf(seq, ",huge=%s", shmem_format_huge(sbinfo->huge));
 #endif
@@ -3699,13 +3155,15 @@ static int shmem_show_options(struct seq_file *seq, struct dentry *root)
 #define MFD_NAME_PREFIX_LEN (sizeof(MFD_NAME_PREFIX) - 1)
 #define MFD_NAME_MAX_LEN (NAME_MAX - MFD_NAME_PREFIX_LEN)
 
-#define MFD_ALL_FLAGS (MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_HUGETLB)
+#define MFD_ALL_FLAGS (MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_HUGETLB | \
+		       MFD_NOEXEC_SEAL | MFD_EXEC)
 
 SYSCALL_DEFINE2(memfd_create,
 		const char __user *, uname,
 		unsigned int, flags)
 {
 	struct shmem_inode_info *info;
+	struct inode *inode;
 	struct file *file;
 	int fd, error;
 	char *name;
@@ -3715,16 +3173,19 @@ SYSCALL_DEFINE2(memfd_create,
 		if (flags & ~(unsigned int)MFD_ALL_FLAGS)
 			return -EINVAL;
 	} else {
-		/* Sealing not supported in hugetlbfs (MFD_HUGETLB) */
 		if (flags & MFD_ALLOW_SEALING)
 			return -EINVAL;
-		/* Allow huge page size encoding in flags. */
 		if (flags & ~(unsigned int)(MFD_ALL_FLAGS |
 				(MFD_HUGE_MASK << MFD_HUGE_SHIFT)))
 			return -EINVAL;
 	}
 
-	/* length includes terminating zero */
+	if ((flags & MFD_EXEC) && (flags & MFD_NOEXEC_SEAL))
+		return -EINVAL;
+
+	if (flags & MFD_NOEXEC_SEAL)
+		flags |= MFD_ALLOW_SEALING;
+
 	len = strnlen_user(uname, MFD_NAME_MAX_LEN + 1);
 	if (len <= 0)
 		return -EFAULT;
@@ -3741,7 +3202,6 @@ SYSCALL_DEFINE2(memfd_create,
 		goto err_name;
 	}
 
-	/* terminating-zero may have changed after strnlen_user() returned */
 	if (name[len + MFD_NAME_PREFIX_LEN - 1]) {
 		error = -EFAULT;
 		goto err_name;
@@ -3769,12 +3229,14 @@ SYSCALL_DEFINE2(memfd_create,
 	file->f_mode |= FMODE_LSEEK | FMODE_PREAD | FMODE_PWRITE;
 	file->f_flags |= O_RDWR | O_LARGEFILE;
 
-	if (flags & MFD_ALLOW_SEALING) {
-		/*
-		 * flags check at beginning of function ensures
-		 * this is not a hugetlbfs (MFD_HUGETLB) file.
-		 */
-		info = SHMEM_I(file_inode(file));
+	inode = file_inode(file);
+	info = SHMEM_I(inode);
+
+	if (flags & MFD_NOEXEC_SEAL) {
+		inode->i_mode &= ~0111;
+		info->seals &= ~F_SEAL_SEAL;
+		info->seals |= F_SEAL_EXEC;
+	} else if (flags & MFD_ALLOW_SEALING) {
 		info->seals &= ~F_SEAL_SEAL;
 	}
 
@@ -3789,7 +3251,7 @@ err_name:
 	return error;
 }
 
-#endif /* CONFIG_TMPFS */
+#endif
 
 static void shmem_put_super(struct super_block *sb)
 {
@@ -3807,7 +3269,6 @@ int shmem_fill_super(struct super_block *sb, void *data, int silent)
 	struct shmem_sb_info *sbinfo;
 	int err = -ENOMEM;
 
-	/* Round up to L1_CACHE_BYTES to resist false sharing */
 	sbinfo = kzalloc(max((int)sizeof(struct shmem_sb_info),
 				L1_CACHE_BYTES), GFP_KERNEL);
 	if (!sbinfo)
@@ -3819,11 +3280,6 @@ int shmem_fill_super(struct super_block *sb, void *data, int silent)
 	sb->s_fs_info = sbinfo;
 
 #ifdef CONFIG_TMPFS
-	/*
-	 * Per default we only allow half of the physical ram per
-	 * tmpfs instance, limiting inodes to one per page of lowmem;
-	 * but the internal instance is left unlimited.
-	 */
 	if (!(sb->s_flags & MS_KERNMOUNT)) {
 		sbinfo->max_blocks = shmem_default_max_blocks();
 		sbinfo->max_inodes = shmem_default_max_inodes();
@@ -4033,7 +3489,6 @@ int __init shmem_init(void)
 {
 	int error;
 
-	/* If rootfs called this, don't re-init */
 	if (shmem_inode_cachep)
 		return 0;
 
@@ -4058,7 +3513,7 @@ int __init shmem_init(void)
 	if (has_transparent_hugepage() && shmem_huge > SHMEM_HUGE_DENY)
 		SHMEM_SB(shm_mnt->mnt_sb)->huge = shmem_huge;
 	else
-		shmem_huge = 0; /* just in case it was patched */
+		shmem_huge = 0;
 #endif
 	return 0;
 
@@ -4123,7 +3578,7 @@ static ssize_t shmem_enabled_store(struct kobject *kobj,
 
 struct kobj_attribute shmem_enabled_attr =
 	__ATTR(shmem_enabled, 0644, shmem_enabled_show, shmem_enabled_store);
-#endif /* CONFIG_TRANSPARENT_HUGE_PAGECACHE && CONFIG_SYSFS */
+#endif
 
 #ifdef CONFIG_TRANSPARENT_HUGE_PAGECACHE
 bool shmem_huge_enabled(struct vm_area_struct *vma)
@@ -4149,25 +3604,15 @@ bool shmem_huge_enabled(struct vm_area_struct *vma)
 					i_size >> PAGE_SHIFT >= off)
 				return true;
 		case SHMEM_HUGE_ADVISE:
-			/* TODO: implement fadvise() hints */
 			return (vma->vm_flags & VM_HUGEPAGE);
 		default:
 			VM_BUG_ON(1);
 			return false;
 	}
 }
-#endif /* CONFIG_TRANSPARENT_HUGE_PAGECACHE */
+#endif
 
-#else /* !CONFIG_SHMEM */
-
-/*
- * tiny-shmem: simple shmemfs and tmpfs using ramfs code
- *
- * This is intended for small system where the benefits of the full
- * shmem code (swap-backed and resource-limited) are outweighed by
- * their complexity. On systems without swap this code should be
- * effectively equivalent, but much lighter weight.
- */
+#else
 
 static struct file_system_type shmem_fs_type = {
 	.name		= "tmpfs",
@@ -4221,9 +3666,7 @@ EXPORT_SYMBOL_GPL(shmem_truncate_range);
 #define shmem_acct_size(flags, size)		0
 #define shmem_unacct_size(flags, size)		do {} while (0)
 
-#endif /* CONFIG_SHMEM */
-
-/* common code */
+#endif
 
 static const struct dentry_operations anon_ops = {
 	.d_dname = simple_dname
@@ -4250,7 +3693,7 @@ static struct file *__shmem_file_setup(const char *name, loff_t size,
 	res = ERR_PTR(-ENOMEM);
 	this.name = name;
 	this.len = strlen(name);
-	this.hash = 0; /* will go */
+	this.hash = 0;
 	sb = shm_mnt->mnt_sb;
 	path.mnt = mntget(shm_mnt);
 	path.dentry = d_alloc_pseudo(sb, &this);
@@ -4266,7 +3709,7 @@ static struct file *__shmem_file_setup(const char *name, loff_t size,
 	inode->i_flags |= i_flags;
 	d_instantiate(path.dentry, inode);
 	inode->i_size = size;
-	clear_nlink(inode);	/* It is unlinked */
+	clear_nlink(inode);
 	res = ERR_PTR(ramfs_nommu_expand_for_mapping(inode, size));
 	if (IS_ERR(res))
 		goto put_path;
@@ -4285,27 +3728,11 @@ put_path:
 	return res;
 }
 
-/**
- * shmem_kernel_file_setup - get an unlinked file living in tmpfs which must be
- * 	kernel internal.  There will be NO LSM permission checks against the
- * 	underlying inode.  So users of this interface must do LSM checks at a
- *	higher layer.  The users are the big_key and shm implementations.  LSM
- *	checks are provided at the key or shm level rather than the inode.
- * @name: name for dentry (to be seen in /proc/<pid>/maps
- * @size: size to be set for the file
- * @flags: VM_NORESERVE suppresses pre-accounting of the entire object size
- */
 struct file *shmem_kernel_file_setup(const char *name, loff_t size, unsigned long flags)
 {
 	return __shmem_file_setup(name, size, flags, S_PRIVATE);
 }
 
-/**
- * shmem_file_setup - get an unlinked file living in tmpfs
- * @name: name for dentry (to be seen in /proc/<pid>/maps
- * @size: size to be set for the file
- * @flags: VM_NORESERVE suppresses pre-accounting of the entire object size
- */
 struct file *shmem_file_setup(const char *name, loff_t size, unsigned long flags)
 {
 	return __shmem_file_setup(name, size, flags, 0);
@@ -4320,21 +3747,11 @@ void shmem_set_file(struct vm_area_struct *vma, struct file *file)
 	vma->vm_ops = &shmem_vm_ops;
 }
 
-/**
- * shmem_zero_setup - setup a shared anonymous mapping
- * @vma: the vma to be mmapped is prepared by do_mmap_pgoff
- */
 int shmem_zero_setup(struct vm_area_struct *vma)
 {
 	struct file *file;
 	loff_t size = vma->vm_end - vma->vm_start;
 
-	/*
-	 * Cloning a new file under mmap_sem leads to a lock ordering conflict
-	 * between XFS directory reading and selinux: since this file is only
-	 * accessible to the user through its mapping, use S_PRIVATE flag to
-	 * bypass file security, in the same way as shmem_kernel_file_setup().
-	 */
 	file = __shmem_file_setup("dev/zero", size, vma->vm_flags, S_PRIVATE);
 	if (IS_ERR(file))
 		return PTR_ERR(file);
@@ -4350,21 +3767,6 @@ int shmem_zero_setup(struct vm_area_struct *vma)
 	return 0;
 }
 
-/**
- * shmem_read_mapping_page_gfp - read into page cache, using specified page allocation flags.
- * @mapping:	the page's address_space
- * @index:	the page index
- * @gfp:	the page allocator flags to use if allocating
- *
- * This behaves as a tmpfs "read_cache_page_gfp(mapping, index, gfp)",
- * with any new page allocations done using the specified allocation flags.
- * But read_cache_page_gfp() uses the ->readpage() method: which does not
- * suit tmpfs, since it may have pages in swapcache, and needs to find those
- * for itself; although drivers/gpu/drm i915 and ttm rely upon this support.
- *
- * i915_gem_object_get_pages_gtt() mixes __GFP_NORETRY | __GFP_NOWARN in
- * with the mapping_gfp_mask(), to avoid OOMing the machine unnecessarily.
- */
 struct page *shmem_read_mapping_page_gfp(struct address_space *mapping,
 					 pgoff_t index, gfp_t gfp)
 {
@@ -4382,9 +3784,6 @@ struct page *shmem_read_mapping_page_gfp(struct address_space *mapping,
 		unlock_page(page);
 	return page;
 #else
-	/*
-	 * The tiny !SHMEM case uses ramfs without swap
-	 */
 	return read_cache_page_gfp(mapping, index, gfp);
 #endif
 }
