@@ -4,18 +4,12 @@
 
 #include <asm-generic/hugetlb_encode.h>
 
-/* flags for memfd_create(2) (unsigned int) */
 #define MFD_CLOEXEC		0x0001U
 #define MFD_ALLOW_SEALING	0x0002U
 #define MFD_HUGETLB		0x0004U
+#define MFD_NOEXEC_SEAL		0x0008U
+#define MFD_EXEC		0x0010U
 
-/*
- * Huge page size encoding when MFD_HUGETLB is specified, and a huge page
- * size other than the default is desired.  See hugetlb_encode.h.
- * All known huge page size encodings are provided here.  It is the
- * responsibility of the application to know which sizes are supported on
- * the running system.  See mmap(2) man page for details.
- */
 #define MFD_HUGE_SHIFT	HUGETLB_FLAG_ENCODE_SHIFT
 #define MFD_HUGE_MASK	HUGETLB_FLAG_ENCODE_MASK
 
