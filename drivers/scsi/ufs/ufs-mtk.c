@@ -1951,6 +1951,7 @@ int ufs_mtk_ioctl_query(struct ufs_hba *hba, u8 lun, void __user *buf_user)
 		switch (read_desc) {
 		case QUERY_DESC_IDN_DEVICE:
 		case QUERY_DESC_IDN_STRING:
+		case QUERY_DESC_IDN_HEALTH:
 			break;
 		default:
 			goto out_einval;
