@@ -1,30 +1,64 @@
-name: Build kernel
+name: Check mi_memory_sysfs
+
 on:
   workflow_dispatch:
 
 jobs:
-  build:
+  check-mi-memory:
     runs-on: ubuntu-latest
-    env:
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
-      - name: Checkout Source
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+          filter: blob:none
 
-      - name: Install Dependencies
+      - name: Cari file, kode & riwayat mi_memory
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential bc flex bison libssl-dev libelf-dev ccache zip
+          echo "=== Ref & Commit ==="
+          echo "Ref: ${GITHUB_REF_NAME} (${GITHUB_SHA})"
+          git log -1 --oneline
 
-      - name: Run Build Script
-        run: |
-          chmod +x build.sh
-          ./build.sh chopin -ksu
+          echo ""
+          echo "=== File bernama *mi_memory* ==="
+          FILES=$(find . -iname "*mi_memory*" -not -path "./.git/*" 2>/dev/null || true)
+          if [ -n "$FILES" ]; then
+            printf '%s\n' "$FILES"
+          else
+            echo "(tidak ada file)"
+          fi
 
-      - name: Upload Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: kernel-bakasu-multiManager
-          path: "*.zip"
+          echo ""
+          echo "=== Isi folder drivers/scsi/ufs/ ==="
+          ls -la drivers/scsi/ufs/ 2>/dev/null || echo "(folder tidak ditemukan)"
+
+          echo ""
+          echo "=== Grep mi_memory di drivers/scsi/ufs/ & arch/arm64/configs/ ==="
+          grep -rni "mi_memory" drivers/scsi/ufs/ arch/arm64/configs/ 2>/dev/null || echo "(tidak ditemukan)"
+
+          echo ""
+          echo "=== Grep mi_memory di drivers/ & include/ (maks 100 baris) ==="
+          RES=$(grep -rni "mi_memory" drivers/ include/ 2>/dev/null || true)
+          if [ -n "$RES" ]; then
+            printf '%s\n' "$RES" | head -n 100
+          else
+            echo "(tidak ditemukan)"
+          fi
+
+          echo ""
+          echo "=== Riwayat commit (pesan commit) ==="
+          LOG_MSG=$(git log --all -i --grep="mi_memory" --oneline -n 30 || true)
+          if [ -n "$LOG_MSG" ]; then
+            printf '%s\n' "$LOG_MSG"
+          else
+            echo "(tidak ada commit terkait)"
+          fi
+
+          echo ""
+          echo "=== Riwayat commit (path *mi_memory*) ==="
+          LOG_PATH=$(git log --all --full-history --name-status --oneline -n 20 -- '*mi_memory*' || true)
+          if [ -n "$LOG_PATH" ]; then
+            printf '%s\n' "$LOG_PATH"
+          else
+            echo "(tidak ada riwayat file)"
+          fi
