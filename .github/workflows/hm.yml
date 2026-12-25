@@ -8,7 +8,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: axl277/kernel
+          repository: https://github.com/axl277/kernel_mt6891_chopin/tree/testor
           ref: testor2
           sparse-checkout: |
             drivers/scsi/ufs
