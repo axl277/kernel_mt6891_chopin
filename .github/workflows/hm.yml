@@ -14,6 +14,7 @@ jobs:
             drivers/scsi/ufs
             include
       - run: |
-          grep -rnE "UFS_IOCTL_QUERY|_query_ioctl|struct ufs_ioctl_query_data" drivers/scsi/ufs include
-          echo "===== STRUCT ====="
-          grep -rn -A10 "struct ufs_ioctl_query_data {" drivers/scsi/ufs include
+          echo "== HEADER =="
+          sed -n '34,85p' include/scsi/ufs/ufs-mtk-ioctl.h
+          echo "== HANDLER =="
+          sed -n '1868,2075p' drivers/scsi/ufs/ufs-mtk.c
