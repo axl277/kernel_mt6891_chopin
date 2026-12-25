@@ -1,0 +1,19 @@
+name: cek-ufs
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  grep:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: axl277/kernel
+          ref: testor2
+          sparse-checkout: |
+            drivers/scsi/ufs
+            include
+      - run: |
+          grep -rnE "UFS_IOCTL_QUERY|_query_ioctl|struct ufs_ioctl_query_data" drivers/scsi/ufs include
+          echo "===== STRUCT ====="
+          grep -rn -A10 "struct ufs_ioctl_query_data {" drivers/scsi/ufs include
