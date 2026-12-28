@@ -1,10 +1,10 @@
-name: Check ufstw & ioctl (part 2)
+name: Check ufsf_query_ioctl
 
 on:
   workflow_dispatch:
 
 jobs:
-  check-ufstw-part2:
+  check-ufsf-ioctl:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -13,35 +13,15 @@ jobs:
           fetch-depth: 1
           filter: blob:none
 
-      - name: Dump sisa ufstw.c, ufs_mtk_ioctl_query, IDN & selector
+      - name: Dump sisa ufsf_query_ioctl & ufsf_check_query
         run: |
           echo "=== Ref & Commit ==="
           echo "Ref: ${GITHUB_REF_NAME} (${GITHUB_SHA})"
 
           echo ""
-          echo "=== CONFIG_UFSFEATURE di chopin_defconfig ==="
-          grep -ni "UFSFEATURE\|UFSHPB\|UFSTW" arch/arm64/configs/chopin_defconfig || echo "(tidak ada)"
+          echo "=== Definisi ufsf_check_query ==="
+          grep -rn -A 15 "ufsf_check_query" drivers/scsi/ufs/ || true
 
           echo ""
-          echo "=== Nilai IDN, opcode & UFSFEATURE_SELECTOR ==="
-          grep -rnE "QUERY_ATTR_IDN_TW_|UPIU_QUERY_OPCODE_READ_ATTR|UFSFEATURE_SELECTOR" drivers/scsi/ufs/ include/scsi/ufs/ include/uapi/scsi/ufs/ 2>/dev/null | grep -E "#define|=|," || true
-
-          echo ""
-          echo "=== ufstw_read_lu_attr (baris 78-110 ufstw.c) ==="
-          sed -n '78,110p' drivers/scsi/ufs/ufstw.c
-
-          echo ""
-          echo "=== Sisa drivers/scsi/ufs/ufstw.c (baris 485 sampai akhir) ==="
-          sed -n '485,$p' drivers/scsi/ufs/ufstw.c
-
-          echo ""
-          echo "=== ufs_mtk_ioctl_query (baris 1900-2080 ufs-mtk.c) ==="
-          sed -n '1900,2080p' drivers/scsi/ufs/ufs-mtk.c
-
-          echo ""
-          echo "=== Pemanggil ufs_mtk_ioctl_query ==="
-          grep -rn -C 8 "ufs_mtk_ioctl_query(" drivers/scsi/ufs/ || true
-
-          echo ""
-          echo "=== Definisi ufsf_query_attr_retry & ufsf_query_ioctl ==="
-          grep -rn -A 35 "int ufsf_query_attr_retry(\|int ufsf_query_ioctl(" drivers/scsi/ufs/ || true
+          echo "=== Isi ufsf_query_ioctl sampai akhir drivers/scsi/ufs/ufsfeature.c ==="
+          sed -n '409,$p' drivers/scsi/ufs/ufsfeature.c
