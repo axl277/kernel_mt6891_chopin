@@ -1,19 +1,44 @@
-name: cek-ufs
+name: Check ufstw & ioctl
+
 on:
   workflow_dispatch:
-  push:
+
 jobs:
-  grep:
+  check-ufstw:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
-          repository: axl277/kernel
-          ref: testor2
-          sparse-checkout: |
-            drivers/scsi/ufs
-            include
-      - run: |
-          grep -rnE "UFS_IOCTL_QUERY|_query_ioctl|struct ufs_ioctl_query_data" drivers/scsi/ufs include
-          echo "===== STRUCT ====="
-          grep -rn -A10 "struct ufs_ioctl_query_data {" drivers/scsi/ufs include
+          fetch-depth: 1
+          filter: blob:none
+
+      - name: Audit ufstw.h, ufstw.c & UFS_IOCTL_QUERY
+        run: |
+          set +o pipefail
+
+          echo "=== Ref & Commit ==="
+          echo "Ref: ${GITHUB_REF_NAME} (${GITHUB_SHA})"
+          git log -1 --oneline
+
+          echo ""
+          echo "=== Opsi UFSTW di defconfig ==="
+          grep -rni "UFSTW" arch/arm64/configs/ 2>/dev/null || echo "(tidak ada)"
+
+          echo ""
+          echo "=== Isi include/scsi/ufs/ufs-mtk-ioctl.h ==="
+          cat include/scsi/ufs/ufs-mtk-ioctl.h 2>/dev/null || echo "(file tidak ditemukan)"
+
+          echo ""
+          echo "=== Handler UFS_IOCTL_QUERY di drivers/scsi/ufs/ ==="
+          grep -rni -C 20 "UFS_IOCTL_QUERY\|ufs_mtk_ioctl" drivers/scsi/ufs/ 2>/dev/null | head -n 200
+          [ ${PIPESTATUS[0]} -ne 0 ] && echo "(tidak ditemukan)"
+
+          echo ""
+          echo "=== Isi penuh drivers/scsi/ufs/ufstw.h ==="
+          cat drivers/scsi/ufs/ufstw.h 2>/dev/null || echo "(file tidak ditemukan)"
+
+          echo ""
+          echo "=== Pembacaan lifetime_est & buffer di drivers/scsi/ufs/ufstw.c ==="
+          grep -ni -C 15 -E "lifetime|guarantee|MAX_LIFETIME|0x80|0x7f|tw_enable|available_buffer|curr_buffer" drivers/scsi/ufs/ufstw.c 2>/dev/null | head -n 250
+          [ ${PIPESTATUS[0]} -ne 0 ] && echo "(tidak ditemukan)"
